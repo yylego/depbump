@@ -1,7 +1,9 @@
 package depbump
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -17,9 +19,13 @@ func TestLockToolchain(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(path, "go.mod"), []byte("module example.com/app\ngo 1.26.0\n"), 0600))
 		moduleInfo, err := GetModuleInfo(path)
 		require.NoError(t, err)
-		output, err := LockToolchain(osexec.NewCommandConfig().WithPath(path), moduleInfo).Exec("go", "env", "GOVERSION")
-		require.NoError(t, err)
-		require.Equal(t, "go1.26.0\n", string(output))
+		// Read stdout alone: when the toolchain is not cached, go writes a download notice to stderr
+		// 只读 stdout：工具链没缓存时，go 会往 stderr 写一行下载提示
+		var stdout bytes.Buffer
+		require.NoError(t, LockToolchain(osexec.NewCommandConfig().WithPath(path), moduleInfo).Run("go", []string{"env", "GOVERSION"}, func(command *exec.Cmd) {
+			command.Stdout = &stdout
+		}))
+		require.Equal(t, "go1.26.0\n", stdout.String())
 	})
 
 	t.Run("case-2", func(t *testing.T) {
@@ -29,9 +35,11 @@ func TestLockToolchain(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(path, "go.mod"), []byte("module example.com/app\ngo 1.22.0\ntoolchain go1.22.8\n"), 0600))
 		moduleInfo, err := GetModuleInfo(path)
 		require.NoError(t, err)
-		output, err := LockToolchain(osexec.NewCommandConfig().WithPath(path), moduleInfo).Exec("go", "env", "GOVERSION")
-		require.NoError(t, err)
-		require.Equal(t, "go1.22.8\n", string(output))
+		var stdout bytes.Buffer
+		require.NoError(t, LockToolchain(osexec.NewCommandConfig().WithPath(path), moduleInfo).Run("go", []string{"env", "GOVERSION"}, func(command *exec.Cmd) {
+			command.Stdout = &stdout
+		}))
+		require.Equal(t, "go1.22.8\n", stdout.String())
 	})
 }
 

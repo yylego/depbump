@@ -1,93 +1,83 @@
-// Package depbump tests: Module dep parsing and analysis test suite
-// Tests module information fetch, go.mod parsing, and dep filtering functions
-// Validates module path detection, toolchain configuration, and scoped requirement filtering
-//
-// depbump 测试包：模块依赖解析和分析测试套件
-// 测试模块信息检索、go.mod 解析和依赖过滤功能
-// 验证模块路径检测、工具链配置和作用域需求过滤
 package depbump
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yylego/neatjson/neatjsons"
-	"github.com/yylego/osexistpath/osmustexist"
 	"github.com/yylego/runpath"
 	"github.com/yylego/syntaxgo/syntaxgo_reflect"
-	"golang.org/x/mod/modfile"
 )
 
-// TestGetModuleInfo validates module information parsing from go mod edit -json
-// Tests JSON unmarshaling, module path extraction, and Go version detection
-//
-// TestGetModuleInfo 验证从 go mod edit -json 解析模块信息
-// 测试 JSON 解组、模块路径提取和 Go 版本检测
 func TestGetModuleInfo(t *testing.T) {
-	moduleInfo, err := GetModuleInfo(runpath.PARENT.Path())
-	require.NoError(t, err)
-	t.Log(neatjsons.S(moduleInfo))
+	t.Run("case-1", func(t *testing.T) {
+		moduleInfo, err := GetModuleInfo(runpath.PARENT.Path())
+		require.NoError(t, err)
+		t.Log(neatjsons.S(moduleInfo))
+		require.Equal(t, syntaxgo_reflect.GetPkgPathV2[Module](), moduleInfo.Module.Path)
+	})
 
-	require.Equal(t, syntaxgo_reflect.GetPkgPathV2[Module](), moduleInfo.Module.Path)
-
-	t.Log(moduleInfo.Module.Path)
-	t.Log(moduleInfo.Go)
+	t.Run("case-2", func(t *testing.T) {
+		// A go.mod without the module line returns an error
+		// 缺少 module 行的 go.mod 返回错误
+		path := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(path, "go.mod"), []byte("go 1.26.0\n"), 0600))
+		moduleInfo, err := GetModuleInfo(path)
+		require.Nil(t, moduleInfo)
+		require.EqualError(t, err, "go.mod has no module directive")
+	})
 }
 
-// TestParseModuleFileDemo demonstrates direct go.mod file parsing using modfile lib
-// Tests file reading, parsing, and module path validation with explicit file operations
-//
-// TestParseModuleFileDemo 演示使用 modfile 库直接解析 go.mod 文件
-// 测试文件读取、解析和模块路径验证，带显式文件操作
-func TestParseModuleFileDemo(t *testing.T) {
-	const fileName = "go.mod"
-	modPath := osmustexist.FILE(runpath.PARENT.Join(fileName))
-	t.Log(modPath)
-
-	modData, err := os.ReadFile(modPath)
-	require.NoError(t, err)
-
-	modFile, err := modfile.Parse(fileName, modData, nil)
-	require.NoError(t, err)
-
-	t.Log(neatjsons.S(modFile))
-	require.Equal(t, syntaxgo_reflect.GetPkgPathV2[Module](), modFile.Module.Mod.Path)
-}
-
-// TestParseModuleFile tests the ParseModuleFile assistant function
-// Validates encapsulated file path handling and module parsing function
-//
-// TestParseModuleFile 测试 ParseModuleFile 工具函数包装器
-// 验证封装的文件路径处理和模块解析功能
 func TestParseModuleFile(t *testing.T) {
 	moduleFile, err := ParseModuleFile(runpath.PARENT.Path())
 	require.NoError(t, err)
-
-	t.Log(neatjsons.S(moduleFile))
 	require.Equal(t, syntaxgo_reflect.GetPkgPathV2[Module](), moduleFile.Module.Mod.Path)
 }
 
-// TestModuleInfo_GetDirectRequires tests filtering of direct (non-indirect) dependencies
-// Validates that indirect dependencies are excluded from the result set
-//
-// TestModuleInfo_GetDirectRequires 测试过滤直接（非间接）依赖
-// 验证间接依赖被正确排除在结果集之外
-func TestModuleInfo_GetDirectRequires(t *testing.T) {
-	moduleInfo, err := GetModuleInfo(runpath.PARENT.Path())
-	require.NoError(t, err)
-	requires := moduleInfo.GetDirectRequires()
-	t.Log(neatjsons.S(requires))
+func TestModuleInfo_GetToolchainVersion(t *testing.T) {
+	t.Run("case-1", func(t *testing.T) {
+		moduleInfo := &ModuleInfo{Go: "1.26.0"}
+		require.Equal(t, "go1.26.0", moduleInfo.GetToolchainVersion())
+	})
+
+	t.Run("case-2", func(t *testing.T) {
+		// The toolchain line written in go.mod is used
+		// go.mod 里有 toolchain 行就用它
+		moduleInfo := &ModuleInfo{Go: "1.22.0", Toolchain: "go1.25.0"}
+		require.Equal(t, "go1.25.0", moduleInfo.GetToolchainVersion())
+	})
+
+	t.Run("case-3", func(t *testing.T) {
+		moduleInfo := &ModuleInfo{Go: "1.22"}
+		require.Equal(t, "go1.22.0", moduleInfo.GetToolchainVersion())
+	})
+
+	t.Run("case-4", func(t *testing.T) {
+		moduleInfo := &ModuleInfo{Go: "1.20"}
+		require.Equal(t, "go1.20", moduleInfo.GetToolchainVersion())
+	})
 }
 
-// TestModuleInfo_GetScopedRequires tests dep filtering within type scope
-// Validates filtering logic of direct, indirect, and all dep types
-//
-// TestModuleInfo_GetScopedRequires 测试按类别范围过滤依赖
-// 验证直接、间接和所有依赖类别的过滤逻辑
 func TestModuleInfo_GetScopedRequires(t *testing.T) {
-	moduleInfo, err := GetModuleInfo(runpath.PARENT.Path())
+	path := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(path, "go.mod"), []byte("module example.com/app\n\ngo 1.26.0\n\nrequire github.com/pkg/errors v0.9.1\n\nrequire go.uber.org/multierr v1.11.0 // indirect\n"), 0600))
+	moduleInfo, err := GetModuleInfo(path)
 	require.NoError(t, err)
-	requires := moduleInfo.GetScopedRequires(DepCateEveryone)
-	t.Log(neatjsons.S(requires))
+
+	directDep := &Require{Path: "github.com/pkg/errors", Version: "v0.9.1"}
+	indirectDep := &Require{Path: "go.uber.org/multierr", Version: "v1.11.0", Indirect: true}
+
+	t.Run("case-1", func(t *testing.T) {
+		require.Equal(t, []*Require{directDep}, moduleInfo.GetScopedRequires(DepCateDirect))
+	})
+
+	t.Run("case-2", func(t *testing.T) {
+		require.Equal(t, []*Require{indirectDep}, moduleInfo.GetScopedRequires(DepCateIndirect))
+	})
+
+	t.Run("case-3", func(t *testing.T) {
+		require.Equal(t, []*Require{directDep, indirectDep}, moduleInfo.GetScopedRequires(DepCateEveryone))
+	})
 }

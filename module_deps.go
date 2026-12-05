@@ -9,13 +9,13 @@ package depbump
 
 import (
 	"encoding/json"
+	"go/version"
 	"os"
 	"path/filepath"
 
 	"github.com/yylego/erero"
 	"github.com/yylego/osexec"
 	"github.com/yylego/osexistpath"
-	"github.com/yylego/tern/zerotern"
 	"github.com/yylego/zaplog"
 	"go.uber.org/zap"
 	"golang.org/x/mod/modfile"
@@ -66,32 +66,22 @@ type ModuleInfo struct {
 	Require   []*Require `json:"Require"`   // Package list // 包列表
 }
 
-// GetToolchainVersion returns the effective Go toolchain version within this module
-// Falls back to module Go version with "go" prefix when toolchain is not specified
-// Used to ensure consistent Go version during package updates
+// GetToolchainVersion returns the toolchain the module accepts, used as the GOTOOLCHAIN value
+// Takes the toolchain line when the module writes one, since the module has chosen that toolchain on purpose
+// Otherwise takes the go line; from Go 1.21 a language version like "1.22" is not a toolchain name, so it becomes "go1.22.0"
 //
-// GetToolchainVersion 返回此模块的有效 Go 工具链版本
-// 当未指定工具链时，回退到带有 "go" 前缀的模块 Go 版本
-// 用于确保依赖更新期间的 Go 版本一致性
+// GetToolchainVersion 返回模块接受的工具链，用作 GOTOOLCHAIN 的值
+// 模块里有 toolchain 行就用它，因为那是模块主动选定的工具链
+// 否则用 go 行；从 Go 1.21 起 "1.22" 这种语言版本不是工具链名，所以写成 "go1.22.0"
 func (a *ModuleInfo) GetToolchainVersion() string {
-	return zerotern.VF(a.Toolchain, func() string {
-		return "go" + a.Go // Add "go" prefix since version format is "1.22.8" // 添加 "go" 前缀，因为版本格式为 "1.22.8"
-	})
-}
-
-// GetDirectRequires filters and returns just direct (non-indirect) dependencies
-// Use this when updating explicit packages
-//
-// GetDirectRequires 过滤并返回仅直接（非间接）依赖
-// 用于更新显式声明的依赖
-func (a *ModuleInfo) GetDirectRequires() []*Require {
-	var directs []*Require
-	for _, require := range a.Require {
-		if !require.Indirect {
-			directs = append(directs, require)
-		}
+	if a.Toolchain != "" {
+		return a.Toolchain
 	}
-	return directs
+	goVersion := "go" + a.Go
+	if version.Lang(goVersion) == goVersion && version.Compare(goVersion, "go1.21") >= 0 {
+		return goVersion + ".0"
+	}
+	return goVersion
 }
 
 // GetScopedRequires returns dependencies filtered according to the specified type
@@ -132,6 +122,9 @@ func GetModuleInfo(projectPath string) (*ModuleInfo, error) {
 	var moduleInfo ModuleInfo
 	if err := json.Unmarshal(output, &moduleInfo); err != nil {
 		return nil, erero.Wro(err)
+	}
+	if moduleInfo.Module == nil || moduleInfo.Module.Path == "" {
+		return nil, erero.New("go.mod has no module directive")
 	}
 	zaplog.LOG.Debug("Module info loaded", zap.String("module", moduleInfo.Module.Path), zap.Int("deps", len(moduleInfo.Require)))
 	return &moduleInfo, nil

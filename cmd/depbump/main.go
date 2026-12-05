@@ -8,6 +8,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -16,73 +17,54 @@ import (
 	"github.com/yylego/depbump/depbumpsubcmd"
 	"github.com/yylego/depbump/depsynctagcmd"
 	"github.com/yylego/go-work/workspath"
-	"github.com/yylego/must"
 	"github.com/yylego/osexec"
 	"github.com/yylego/rese"
 	"github.com/yylego/zaplog"
 	"go.uber.org/zap"
 )
 
-// main initializes and executes the depbump command with workspace configuration
-// Sets up project path detection, workspace management, and command execution
-// Commands: module, update (D/E/R), sync, bump
+// main finds the project of the current path and runs the depbump command there
+// Commands: module (default), update, bump, sync
 //
-// main 初始化并执行 depbump 命令，配置工作区
-// 设置项目路径检测、工作区管理和命令执行
-// 命令：module、update (D/E/R)、sync、bump
+// main 找到当前路径所在的项目，在项目里执行 depbump 命令
+// 命令：module（默认）、update、bump、sync
 func main() {
-	// Get current working DIR
-	// 获取当前工作 DIR
 	currentPath := rese.C1(os.Getwd())
-	zaplog.LOG.Debug("Current working path", zap.String("path", currentPath))
-
-	// Get executable path
-	// 获取可执行文件路径
-	executePath := rese.C1(os.Executable())
-	zaplog.LOG.Debug("Executable path", zap.String("path", executePath))
-
-	// Detect project path from current DIR
-	// 从当前 DIR 检测项目路径
 	pathInfo, ok := workspath.GetProjectPath(currentPath)
-	must.True(ok)
-	projectPath := must.Nice(pathInfo.Root)
-	zaplog.LOG.Debug("Project path detected", zap.String("path", projectPath))
-	must.Nice(projectPath)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "no go.mod found in", currentPath, "and its parent directories")
+		os.Exit(1)
+	}
+	zaplog.LOG.Debug("Project path detected", zap.String("path", pathInfo.Root))
 
-	// Initialize execution configuration with project path
-	// 用项目路径初始化执行配置
-	execConfig := osexec.NewCommandConfig().WithBash().WithDebug().WithPath(projectPath)
+	execConfig := osexec.NewCommandConfig().WithDebug().WithPath(pathInfo.Root)
 
-	// Create root command with default module update action
-	// 创建根命令，默认执行模块更新操作
-	var recurseXqt bool
-
+	// The root command runs the module update, same as "depbump module"
+	// 根命令执行模块更新，跟 "depbump module" 一样
+	var recursive bool
 	rootCmd := &cobra.Command{
-		Use:   "depbump",
-		Short: "Go package management assistant",
-		Long:  "Check and upgrade outdated dependencies in Go modules, with version bumping.",
-		Args:  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			if recurseXqt {
-				depbumpmodcmd.UpdateModulesRecursive(execConfig)
-			} else {
-				depbumpmodcmd.UpdateModules(execConfig)
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		Use:           "depbump",
+		Short:         "Upgrade Go module dependencies while keeping the project's Go version locked",
+		Long:          "Upgrade Go module dependencies while keeping the project's Go version locked. Running depbump with no subcommand does the same as depbump module.",
+		Args:          cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if recursive {
+				return depbumpmodcmd.UpdateModulesRecursive(execConfig)
 			}
+			return depbumpmodcmd.UpdateModules(execConfig)
 		},
 	}
+	rootCmd.Flags().BoolVarP(&recursive, "R", "R", false, "Process modules across workspace")
 
-	// Add flags to root command
-	// 给根命令添加标志
-	rootCmd.Flags().BoolVarP(&recurseXqt, "R", "R", false, "Process modules across workspace")
-
-	// Add subcommands to root
-	// 添加子命令到根命令
 	rootCmd.AddCommand(depbumpmodcmd.NewModuleCmd(execConfig))
 	rootCmd.AddCommand(depbumpsubcmd.NewUpdateCmd(execConfig))
 	rootCmd.AddCommand(depsynctagcmd.NewSyncCmd(execConfig))
 	rootCmd.AddCommand(depbumpkitcmd.NewBumpCmd(execConfig))
 
-	// Execute CLI application
-	// 执行 CLI 应用程序
-	must.Done(rootCmd.Execute())
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

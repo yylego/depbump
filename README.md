@@ -1,13 +1,17 @@
+<!-- TEMPLATE (EN) BEGIN: BADGES -->
+
 [![GitHub Workflow Status (branch)](https://img.shields.io/github/actions/workflow/status/yylego/depbump/release.yml?branch=main&label=BUILD)](https://github.com/yylego/depbump/actions/workflows/release.yml?query=branch%3Amain)
 [![GoDoc](https://pkg.go.dev/badge/github.com/yylego/depbump)](https://pkg.go.dev/github.com/yylego/depbump)
 [![Coverage Status](https://img.shields.io/coveralls/github/yylego/depbump/main.svg)](https://coveralls.io/github/yylego/depbump?branch=main)
-[![Supported Go Versions](https://img.shields.io/badge/Go-1.25+-lightgrey.svg)](https://go.dev/)
+[![Supported Go Versions](https://img.shields.io/badge/Go-1.26%2B-lightgrey.svg)](https://go.dev/)
 [![GitHub Release](https://img.shields.io/github/release/yylego/depbump.svg)](https://github.com/yylego/depbump/releases)
 [![Go Report Card](https://goreportcard.com/badge/github.com/yylego/depbump)](https://goreportcard.com/report/github.com/yylego/depbump)
 
+<!-- TEMPLATE (EN) CLOSE: BADGES -->
+
 # depbump
 
-Check and upgrade outdated dependencies in Go modules, with version bumping.
+Upgrade Go module dependencies while keeping the project's Go version locked.
 
 ---
 
@@ -17,16 +21,25 @@ Check and upgrade outdated dependencies in Go modules, with version bumping.
 
 [中文说明](README.zh.md)
 
-<!-- TEMPLATE (EN) END: LANGUAGE NAVIGATION -->
+<!-- TEMPLATE (EN) CLOSE: LANGUAGE NAVIGATION -->
 
 ## Main Features
 
-🔄 **Smart Package Upgrades**: Auto detect and upgrade outdated Go module packages
-⚡ **Multiple Update Strategies**: Support direct, indirect, and package updates
-🧠 **Go Version Matching**: Intelligent analysis prevents toolchain contagion during upgrades
-🎯 **Version Management Integration**: Git tag synchronization to maintain consistent package versions
-🌍 **Source Filtering**: Selective updates targeting GitHub/GitLab sources
-📋 **Workspace Support**: Go workspace multi-module batch package management
+- 🔒 **Version Lock**: The project's Go version stays the same while dependencies upgrade; raising it takes a deliberate edit
+- 🎯 **Precise Selection**: Picks the newest version within the lock, one package at a time, going as high as the lock permits
+- 🌍 **Workspace Batch**: One command handles each module below the current path, with no `go.work` needed
+- 🏷️ **Tag Sync**: Syncs require versions between workspace modules to the Git tags of those repos
+
+## Version Lock
+
+The core design of depbump: **the project's Go version is locked, and upgrading dependencies does not raise it**.
+
+Design intent: companies, organizations, and framework projects often have a whole matching toolchain in place (build images, CI, code generation, in-house tools), which might not support a more recent Go yet. When upgrading dependencies, a new release of a package often requires a more recent Go, and following it raises the project's Go version too, which that toolchain then cannot handle. Yet that is no reason to stop upgrading dependencies: when a package has two new versions, the newest might need a more recent Go while the one before it fits the current Go version just fine. depbump picks versions with precision, so the project gets dependencies as new as possible while its own Go version stays the same. Raising that Go version is a decision the team makes on its own, as a whole; once decided, run `go mod edit -go=<new version>` to change it as a separate step.
+
+- **Locked version**: when go.mod has a `toolchain` line, the lock is that toolchain, since the project chose it on purpose; otherwise the lock is the `go` line (`go 1.22` is taken as `go1.22.0`)
+- **How it locks**: each command that writes go.mod (`go get`, `go mod tidy`) runs with `GOTOOLCHAIN=<locked version>`
+- **Beyond the lock**: when a package needs a more recent Go, that upgrade fails and the Go version in go.mod stays as it was, with no silent toolchain switch
+- **Raising the Go version**: run `go mod edit -go=1.26.0` (with a `toolchain` line, `go mod edit -toolchain=go1.26.0`), then run depbump
 
 ## Installation
 
@@ -34,255 +47,78 @@ Check and upgrade outdated dependencies in Go modules, with version bumping.
 go install github.com/yylego/depbump/cmd/depbump@latest
 ```
 
-## Usage
+## Choosing a Command
 
-### Basic Usage
+Run it from anywhere inside the project; depbump walks up to the module that holds go.mod.
 
-```bash
-# Basic module update (updates go.mod dependencies)
-cd project-path && depbump
+| Scenario                                                      | Command                                         |
+| ------------------------------------------------------------- | ----------------------------------------------- |
+| Routine upgrades, recommended                                 | `depbump bump`                                  |
+| Upgrade indirect dependencies too                             | `depbump bump -E`                               |
+| Allow prerelease versions                                     | `depbump bump -L`                               |
+| Handle each module below the current path                     | Add `-R` to the command, e.g. `depbump bump -R` |
+| Upgrade the whole module at once, resolved via the go command | `depbump`                                       |
+| Upgrade dependencies one at a time, filtered on source        | `depbump update --github-only`                  |
+| Sync require versions between workspace modules to Git tags   | `depbump sync tags`                             |
 
-# Update module dependencies across workspace
-cd project-path && depbump -R
+What sets the three upgrade commands apart is who picks the version:
 
-# Update module dependencies (same as depbump, explicit)
-cd project-path && depbump module
+- **bump** picks it: it checks the Go version each candidate version requires and takes the newest one within the lock, so it seldom hits the lock
+- **update** and **module** leave it to the go command: the go command always takes the newest one, and when that goes beyond the lock it fails and the package stays as it was
 
-# Update module dependencies across workspace (same as depbump -R)
-cd project-path && depbump module -R
+## Command Details
 
-# Update direct packages (default, -D is optional)
-cd project-path && depbump update
-cd project-path && depbump update -D
+### bump
 
-# Update each package (direct + indirect)
-cd project-path && depbump update -E
+Lists the versions of each package, checks the Go version each one requires from newest to oldest, takes the newest one within the lock, runs `go get <package>@<version>`, and then runs `go mod tidy -e`. It upgrades and does not downgrade: without a fitting new version, the package stays as it was.
 
-# Update to latest versions (including prerelease)
-cd project-path && depbump update -L
+| Flag | Effect                                                                       |
+| ---- | ---------------------------------------------------------------------------- |
+| `-D` | Handle direct dependencies (default)                                         |
+| `-E` | Handle direct and indirect dependencies; cannot be combined with `-D` / `-L` |
+| `-L` | Include prerelease versions as candidates (stable versions as the default)   |
+| `-R` | Handle each module below the current path                                    |
 
-# Update across workspace modules
-cd project-path && depbump update -R
+### update
 
-# Combine flags
-cd project-path && depbump update -D -R    # direct + recursive
-cd project-path && depbump update -DR      # same as above
-cd project-path && depbump update -E -R    # each + recursive
-cd project-path && depbump update -ER      # same as above
-```
+Runs `go get -u <package>` on the dependencies one at a time, then `go mod tidy -e`. When one fails it moves on to the next, and reports the errors as a group at the end.
 
-### Advanced Usage
+| Flag                              | Effect                                                                                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-D`                              | Handle direct dependencies (default)                                                                                                        |
+| `-E`                              | Handle direct and indirect dependencies; cannot be combined with `-D`                                                                       |
+| `-L`                              | Run `go get <package>@latest` instead: the package goes to its newest version, and its own dependencies just go to the versions it requires |
+| `-R`                              | Handle each module below the current path                                                                                                   |
+| `--github-only` / `--skip-github` | Handle just / skip dependencies starting with `github.com/`                                                                                 |
+| `--gitlab-only` / `--skip-gitlab` | Handle just / skip dependencies starting with `gitlab.`                                                                                     |
 
-```bash
-# Update GitHub packages
-depbump update --github-only
+### module
 
-# Skip GitLab dependencies
-depbump update --skip-gitlab
+Runs `go get -u ./...` to upgrade the module's dependencies at once, then `go mod tidy -e`. Running `depbump` with no subcommand does the same.
 
-# Update GitLab packages
-depbump update --gitlab-only
+| Flag | Effect                                    |
+| ---- | ----------------------------------------- |
+| `-R` | Handle each module below the current path |
 
-# Skip GitHub dependencies
-depbump update --skip-github
+### sync
 
-# Combine flags
-depbump update -E --github-only
+Made to sync the require versions between workspace modules: it scans each module below the current path, reads the nearest tag to the current commit in the Git repo of each module, and then sets the direct dependencies on those modules to the matching tag versions. It reads the tags on disk and does not fetch remote ones.
 
-# Sync dependencies to Git tag versions
-depbump sync tags
+| Subcommand | Effect                                                       |
+| ---------- | ------------------------------------------------------------ |
+| `tags`     | Sync to tag versions, skipping repos without tags            |
+| `subs`     | Sync to tag versions, using `latest` with repos without tags |
 
-# Sync dependencies, use latest when tags missing
-depbump sync subs
-```
+## Workspace Scan
 
-### Intelligent Package Management
-
-```bash
-# Smart Go version matching checks and upgrades (default: direct dependencies)
-# Prevents Go toolchain contagion while upgrading dependencies
-depbump bump
-
-# Upgrade each package (direct + indirect) with Go version matching
-depbump bump -E
-
-# Upgrade to latest versions (including prerelease)
-depbump bump -L
-
-# Upgrade across workspace modules
-depbump bump -R
-
-# Combine flags
-depbump bump -D -R          # direct + recursive
-depbump bump -DR            # same as above
-depbump bump -E -R          # each + recursive
-depbump bump -ER            # same as above
-
-# Note: -D and -E are exclusive, -E and -L are exclusive
-```
-
-**`bump` Command Features:**
-
-- 🧠 **Go Version Matching**: Analyzes each package's Go version requirements
-- 🚫 **Toolchain Contagion Prevention**: Avoids upgrades that would force toolchain changes
-- ⬆️ **Upgrade-First Method**: Does not downgrade existing packages
-- 📊 **Intelligent Analysis**: Shows version transitions with Go version requirements
-- 🔄 **Workspace Integration**: Processes multiple Go modules with ease
-
-### Command Structure
-
-- **depbump**: Default module update (same as `depbump module`)
-  - `-R`: Update across workspace modules
-- **module**: Update module dependencies using `go get -u ./...`
-  - `-R`: Update across workspace modules
-- **update**: Update dependencies with filtering options
-  - `-D`: Update direct dependencies (default)
-  - `-E`: Update each package (direct + indirect)
-  - `-L`: Use latest versions (including prerelease)
-  - `-R`: Update across workspace modules
-  - `--github-only` / `--skip-github`: GitHub filtering
-  - `--gitlab-only` / `--skip-gitlab`: GitLab filtering
-  - Note: `-D` and `-E` are exclusive
-- **bump**: Smart Go version matching upgrades
-  - `-D`: Upgrade direct dependencies (default)
-  - `-E`: Upgrade each package (direct + indirect)
-  - `-L`: Use latest versions (including prerelease)
-  - `-R`: Upgrade across workspace modules
-  - Note: `-E` and `-L` are exclusive
-- **sync**: Git tag synchronization
-  - **tags**: Sync to Git tag versions
-  - **subs**: Sync with latest fallback
-
-## Features
-
-### Smart Package Management
-
-depbump provides intelligent package management that can:
-
-- Auto parse package information from `go.mod` files
-- Detect available upgrade versions
-- Handle version matching issues
-- Support Go toolchain version management
-
-### Workspace Integration
-
-Supports Go 1.18+ workspace features:
-
-- Auto detect modules in workspace
-- Batch process package updates across multiple modules
-- Maintain coherence across workspace packages
-- Auto execute `go work sync`
-
-### Git Tag Synchronization
-
-Provides Git tag integration features:
-
-- Sync package versions to corresponding Git tags
-- Support tag version verification
-- Handle missing tag scenarios
-
-## Command Reference
-
-### Update Commands
-
-```bash
-# Update module dependencies (default action)
-depbump
-
-# Update module dependencies across workspace
-depbump -R
-
-# Update module dependencies (explicit)
-depbump module
-
-# Update module dependencies across workspace (same as depbump -R)
-depbump module -R
-
-# Update direct dependencies (default)
-depbump update
-
-# Update each package (direct + indirect)
-depbump update -E
-
-# Update to latest versions
-depbump update -L
-
-# Update across workspace
-depbump update -R
-
-# Combine flags
-depbump update -DR
-depbump update -ER
-```
-
-### Bump Commands
-
-```bash
-# Smart upgrade with Go version matching
-depbump bump
-
-# Upgrade each package
-depbump bump -E
-
-# Upgrade across workspace
-depbump bump -R
-
-# Combine flags
-depbump bump -DR
-depbump bump -ER
-```
-
-### Sync Commands
-
-```bash
-# Sync dependencies to corresponding Git tag versions
-depbump sync tags
-
-# Sync dependencies with latest fallback
-depbump sync subs
-```
-
-### Filtering Examples
-
-```bash
-# GitHub/GitLab specific updates
-depbump update --github-only        # GitHub packages
-depbump update --skip-github        # Skip GitHub dependencies
-depbump update --gitlab-only        # GitLab packages
-depbump update --skip-gitlab        # Skip GitLab dependencies
-
-# Combine flags
-depbump update -E --github-only
-depbump update -L --skip-gitlab
-```
+`-R` and `sync` scan from the module where the command runs, covering that module and the nested modules below it that contain Go source files, skipping hidden directories, with no `go.work` needed. Each module is locked to the version in its own go.mod, a failing module does not stop the others, and the errors are reported as a group at the end.
 
 ## Troubleshooting
 
-### Common Issues
-
-1. **Toolchain Version Mismatch**
-   - depbump manages Go toolchain versions
-   - Uses project's Go version from go.mod to ensure matching
-   - Set GOTOOLCHAIN environment variable if needed
-
-2. **Package Conflicts**
-   - Run `go mod tidy -e` following updates to clean up
-   - Use `depbump update -D` instead of `depbump update -E` to get safe updates
-   - Check go.mod when encountering incompatible version constraints
-
-3. **Workspace Issues**
-   - Ensure go.work file exists when running workspace commands
-   - Run `depbump sync` to synchronize workspace dependencies
-   - Check that modules are listed in go.work
-
-## Tips and Best Practices
-
-- **Start with direct packages**: Use `depbump update` (default) to get safe updates
-- **Test updates**: Run tests when updating packages
-- **Use version management**: Commit go.mod/go.sum before big updates
-- **Step-wise updates**: Update packages in steps, not at once
-- **Watch breaking changes**: Use `depbump update` before `depbump update -L`
-- **Use bump command**: Use `depbump bump` to prevent Go toolchain contagion
+- **Message `requires go >= ...`**: the package needs a more recent Go than the locked version. With routine upgrades use `depbump bump`, which picks a version within the lock; to use that new version regardless, raise the Go version with `go mod edit -go=<new version>` first
+- **A `GOTOOLCHAIN` set outside has no effect**: depbump sets `GOTOOLCHAIN` itself when running, so a `GOTOOLCHAIN` set outside has no effect
+- **Some packages cannot load**: `go mod tidy -e` skips packages that cannot load and keeps cleaning up, and the failed upgrades are reported as a group at the end
+- **Reviewing the changes**: commit go.mod and go.sum first, then once the upgrade is done, check the changes with `git diff` and run the tests
 
 ---
 
@@ -344,10 +180,4 @@ Welcome to contribute to this project via submitting merge requests and reportin
 
 **Have Fun Coding with this package!** 🎉🎉🎉
 
-<!-- TEMPLATE (EN) END: STANDARD PROJECT FOOTER -->
-
----
-
-## GitHub Stars
-
-[![Stargazers](https://starchart.cc/yylego/depbump.svg?variant=adaptive)](https://starchart.cc/yylego/depbump)
+<!-- TEMPLATE (EN) CLOSE: STANDARD PROJECT FOOTER -->

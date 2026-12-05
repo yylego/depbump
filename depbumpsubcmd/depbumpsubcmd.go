@@ -8,14 +8,14 @@
 package depbumpsubcmd
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/spf13/cobra"
 	"github.com/yylego/depbump"
 	"github.com/yylego/depbump/internal/utils"
-	"github.com/yylego/must/mustboolean"
 	"github.com/yylego/neatjson/neatjsons"
 	"github.com/yylego/osexec"
-	"github.com/yylego/osexistpath/osmustexist"
-	"github.com/yylego/rese"
 	"github.com/yylego/tern"
 	"github.com/yylego/tint"
 	"github.com/yylego/zaplog"
@@ -24,71 +24,67 @@ import (
 // NewUpdateCmd creates update command with -D/-E/-L/-R flags
 //
 // NewUpdateCmd 创建 update 命令，使用 -D/-E/-L/-R 标志
-func NewUpdateCmd(execConfig *osexec.ExecConfig) *cobra.Command {
+func NewUpdateCmd(execConfig *osexec.CommandConfig) *cobra.Command {
 	var (
 		directMode bool
 		upEveryone bool
 		upToLatest bool
-		recurseXqt bool
+		recursive  bool
 	)
-
-	config := &depbump.UpdateDepsConfig{
-		Cate: depbump.DepCateDirect,
-		Mode: depbump.GetModeUpdate,
-	}
+	config := &depbump.UpdateDepsConfig{}
 
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Update dependencies",
 		Long:  "Update dependencies with various strategies and filtering options.",
 		Args:  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			// Ensure direct and everyone flags cannot be combined
-			// 确保 direct 和 everyone 标志不能同时使用
-			mustboolean.Conflict(directMode, upEveryone)
-
+		RunE: func(cmd *cobra.Command, args []string) error {
 			config.Cate = tern.BVV(upEveryone, depbump.DepCateEveryone, depbump.DepCateDirect)
 			config.Mode = tern.BVV(upToLatest, depbump.GetModeLatest, depbump.GetModeUpdate)
-
-			if recurseXqt {
-				updateDepsRecursive(execConfig, config)
-			} else {
-				updateDeps(execConfig, config)
+			if recursive {
+				return updateDepsRecursive(execConfig, config)
 			}
+			return updateDeps(execConfig, config)
 		},
 	}
-
-	// Add flags to update command
-	// 给 update 命令添加标志
 	cmd.Flags().BoolVarP(&directMode, "D", "D", false, "Update direct dependencies (default)")
-	cmd.Flags().BoolVarP(&upEveryone, "E", "E", false, "Update each dependencies (direct + indirect)")
-	cmd.Flags().BoolVarP(&upToLatest, "L", "L", false, "Use latest versions (including prerelease)")
-	cmd.Flags().BoolVarP(&recurseXqt, "R", "R", false, "Process dependencies across workspace modules")
-	cmd.Flags().BoolVarP(&config.GitlabOnly, "gitlab-only", "", false, "Update gitlab dependencies")
-	cmd.Flags().BoolVarP(&config.SkipGitlab, "skip-gitlab", "", false, "Skip gitlab dependencies")
-	cmd.Flags().BoolVarP(&config.GithubOnly, "github-only", "", false, "Update github dependencies")
-	cmd.Flags().BoolVarP(&config.SkipGithub, "skip-github", "", false, "Skip github dependencies")
-
+	cmd.Flags().BoolVarP(&upEveryone, "E", "E", false, "Update direct and indirect dependencies")
+	cmd.Flags().BoolVarP(&upToLatest, "L", "L", false, "Run go get <package>@latest instead of go get -u <package>")
+	cmd.Flags().BoolVarP(&recursive, "R", "R", false, "Process dependencies across workspace modules")
+	cmd.Flags().BoolVarP(&config.GitlabOnly, "gitlab-only", "", false, "Update GitLab dependencies")
+	cmd.Flags().BoolVarP(&config.SkipGitlab, "skip-gitlab", "", false, "Skip GitLab dependencies")
+	cmd.Flags().BoolVarP(&config.GithubOnly, "github-only", "", false, "Update GitHub dependencies")
+	cmd.Flags().BoolVarP(&config.SkipGithub, "skip-github", "", false, "Skip GitHub dependencies")
+	cmd.MarkFlagsMutuallyExclusive("D", "E")
 	return cmd
 }
 
-// updateDeps executes package updates with specified configuration
+// updateDeps updates the dependencies of one module, then runs go mod tidy -e
+// The cleanup runs regardless of update errors, and both errors are returned
 //
-// updateDeps 使用指定配置执行包更新
-func updateDeps(execConfig *osexec.ExecConfig, config *depbump.UpdateDepsConfig) {
-	projectDIR := osmustexist.ROOT(execConfig.Path)
-	zaplog.SUG.Infoln("Starting", string(config.Cate), "update:", tint.CYAN.Sprint(projectDIR))
+// updateDeps 更新单个模块的依赖，再执行 go mod tidy -e
+// 更新失败时照样执行 tidy，两个错误一并返回
+func updateDeps(execConfig *osexec.CommandConfig, config *depbump.UpdateDepsConfig) error {
+	zaplog.SUG.Infoln("Starting", string(config.Cate), "update:", tint.CYAN.Sprint(execConfig.Path))
 	zaplog.SUG.Debugln("Update config:", neatjsons.S(config))
 
-	depbump.UpdateDeps(execConfig, rese.P1(depbump.GetModuleInfo(projectDIR)), config)
-	rese.V1(execConfig.Exec("go", "mod", "tidy", "-e"))
+	moduleInfo, err := depbump.GetModuleInfo(execConfig.Path)
+	if err != nil {
+		return err
+	}
+	updateCause := depbump.UpdateDeps(execConfig, moduleInfo, config)
+	return errors.Join(updateCause, depbump.TidyModule(depbump.LockToolchain(execConfig, moduleInfo)))
 }
 
 // updateDepsRecursive executes package updates across workspace modules
 //
 // updateDepsRecursive 在工作区模块中执行包更新
-func updateDepsRecursive(execConfig *osexec.ExecConfig, config *depbump.UpdateDepsConfig) {
-	utils.ForeachModule(execConfig, func(moduleExecConfig *osexec.ExecConfig) {
-		updateDeps(moduleExecConfig, config)
+func updateDepsRecursive(execConfig *osexec.CommandConfig, config *depbump.UpdateDepsConfig) error {
+	var faults []error
+	utils.ForeachModule(execConfig, func(moduleExecConfig *osexec.CommandConfig) {
+		if err := updateDeps(moduleExecConfig, config); err != nil {
+			faults = append(faults, fmt.Errorf("update %s: %w", moduleExecConfig.Path, err))
+		}
 	})
+	return errors.Join(faults...)
 }

@@ -1,25 +1,37 @@
-// Package utils: Unit tests of version comparison and Go version matching functions
-// Tests semantic version comparison logic and toolchain version matching validation
-//
-// utils: 版本比较和 Go 版本匹配功能的单元测试
-// 测试语义版本比较逻辑和工具链版本匹配验证
 package utils
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/yylego/osexec"
 )
 
-// TestCompareVersions validates semantic version comparison logic
-// Expects versions with "v" prefix from go list output
-//
-// TestCompareVersions 验证语义版本比较逻辑
-// 期望带 "v" 前缀的版本来自 go list 输出
-func TestCompareVersions(t *testing.T) {
-	require.Equal(t, 1, CompareVersions("v1.0.1", "v1.0.0"))
-	require.Equal(t, 0, CompareVersions("v1.0.0", "v1.0.0"))
-	require.Equal(t, -1, CompareVersions("v1.0.0", "v1.0.1"))
+func TestUIProgress(t *testing.T) {
+	require.Equal(t, "(<1>/10)", UIProgress(0, 10))
+}
+
+func TestForeachModule(t *testing.T) {
+	// The nested module with Go files is visited, and the one without Go files is skipped
+	// 含 Go 文件的嵌套模块被访问，没有 Go 文件的被跳过
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	vacant := filepath.Join(root, "vacant")
+	require.NoError(t, os.Mkdir(nested, 0700))
+	require.NoError(t, os.Mkdir(vacant, 0700))
+	for _, path := range []string{root, nested, vacant} {
+		require.NoError(t, os.WriteFile(filepath.Join(path, "go.mod"), []byte("module example.com/"+filepath.Base(path)+"\ngo 1.26.0\n"), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "app.go"), []byte("package app\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(nested, "app.go"), []byte("package app\n"), 0600))
+
+	var paths []string
+	ForeachModule(osexec.NewCommandConfig().WithPath(root), func(moduleExecConfig *osexec.CommandConfig) {
+		paths = append(paths, moduleExecConfig.Path)
+	})
+	require.Equal(t, []string{root, nested}, paths)
 }
 
 // TestCanUseGoVersion validates Go version matching checks

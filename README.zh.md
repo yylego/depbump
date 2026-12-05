@@ -1,13 +1,17 @@
+<!-- TEMPLATE (ZH) BEGIN: BADGES -->
+
 [![GitHub Workflow Status (branch)](https://img.shields.io/github/actions/workflow/status/yylego/depbump/release.yml?branch=main&label=BUILD)](https://github.com/yylego/depbump/actions/workflows/release.yml?query=branch%3Amain)
 [![GoDoc](https://pkg.go.dev/badge/github.com/yylego/depbump)](https://pkg.go.dev/github.com/yylego/depbump)
 [![Coverage Status](https://img.shields.io/coveralls/github/yylego/depbump/main.svg)](https://coveralls.io/github/yylego/depbump?branch=main)
-[![Supported Go Versions](https://img.shields.io/badge/Go-1.25+-lightgrey.svg)](https://go.dev/)
+[![Supported Go Versions](https://img.shields.io/badge/Go-1.26%2B-lightgrey.svg)](https://go.dev/)
 [![GitHub Release](https://img.shields.io/github/release/yylego/depbump.svg)](https://github.com/yylego/depbump/releases)
 [![Go Report Card](https://goreportcard.com/badge/github.com/yylego/depbump)](https://goreportcard.com/report/github.com/yylego/depbump)
 
+<!-- TEMPLATE (ZH) CLOSE: BADGES -->
+
 # depbump
 
-检查并升级 Go 模块中的过时依赖，支持版本升级功能。
+升级 Go 模块的依赖，同时锁住项目的 Go 版本。
 
 ---
 
@@ -17,16 +21,25 @@
 
 [ENGLISH README](README.md)
 
-<!-- TEMPLATE (ZH) END: LANGUAGE NAVIGATION -->
+<!-- TEMPLATE (ZH) CLOSE: LANGUAGE NAVIGATION -->
 
 ## 核心特性
 
-🔄 **智能包升级**: 自动检测和升级过时的 Go 模块包
-⚡ **多种更新策略**: 支持直接包、间接包和全部包更新
-🧠 **Go 版本匹配**: 智能分析防止升级过程中的工具链传染
-🎯 **版本管理集成**: 集成 Git 标签同步，确保包版本一致性
-🌍 **源过滤支持**: 支持 GitHub/GitLab 源的选择性更新
-📋 **工作区支持**: 支持 Go workspace 跨模块批量包管理
+- 🔒 **版本锁定**: 升级依赖时项目的 Go 版本保持不变，要升只能主动修改
+- 🎯 **精确选版**: 逐个依赖挑出锁定范围内最新的版本，能升多少升多少
+- 🌍 **工作区批量**: 一条命令处理当前路径下的所有模块，不要求 `go.work`
+- 🏷️ **标签同步**: 把工作区模块之间的引用版本同步到这些仓库的 Git 标签
+
+## 版本锁定
+
+depbump 最核心的设计：**项目的 Go 版本是锁住的，依赖怎么升都不会把它带着往上抬**。
+
+设计意图：公司、组织和框架项目内部通常有一整套配套的工具链（构建镜像、CI、代码生成、各种内部工具），它们未必支持新版的 Go。升级依赖时，新版依赖常常要求更高的 Go，跟着升就会把项目的 Go 版本一起抬上去，配套工具链随即无法支持。可是也不能因此就不升依赖：一个包新出了两个版本，最新那个要求更高的 Go，上一个往往还在现有版本之内。depbump 要做的就是精确地挑版本，让项目用上尽量新的依赖，同时不动外层的 Go 版本。外层的 Go 版本要不要升，由团队在外部统一决定，决定升了再执行 `go mod edit -go=<新版本>` 单独修改。
+
+- **锁在哪个版本**：go.mod 里有 `toolchain` 行，就锁在这个工具链，这是项目主动选定的版本；没写就锁在 `go` 行（`go 1.22` 这种写法按 `go1.22.0` 处理）
+- **怎么锁**：每一条会改写 go.mod 的命令（`go get`、`go mod tidy`），都带上 `GOTOOLCHAIN=<锁定的版本>` 执行
+- **超出锁定版本**：某个包需要更高的 Go 时，这次升级报错，go.mod 的版本保持原样，不会悄悄切换工具链
+- **想升 Go 版本**：执行 `go mod edit -go=1.26.0`（有 `toolchain` 行的项目用 `go mod edit -toolchain=go1.26.0`），再运行 depbump
 
 ## 安装
 
@@ -34,255 +47,78 @@
 go install github.com/yylego/depbump/cmd/depbump@latest
 ```
 
-## 使用方法
+## 命令选择
 
-### 基础用法
+在项目里任意目录运行即可，depbump 会向上找到 go.mod 所在的模块。
 
-```bash
-# 基本模块更新（更新 go.mod 依赖）
-cd project-path && depbump
+| 场景                                  | 命令                                  |
+| ------------------------------------- | ------------------------------------- |
+| 日常升级依赖，推荐                    | `depbump bump`                        |
+| 连同间接依赖一起升                    | `depbump bump -E`                     |
+| 允许升到预发布版本                    | `depbump bump -L`                     |
+| 处理目录下的所有模块                  | 任意命令加 `-R`，如 `depbump bump -R` |
+| 一次升级全部依赖，交给 go 命令求解    | `depbump`                             |
+| 逐个依赖升级，按来源筛选              | `depbump update --github-only`        |
+| 多个本地模块互相引用，同步到 Git 标签 | `depbump sync tags`                   |
 
-# 在工作区所有模块中更新模块依赖
-cd project-path && depbump -R
+三种升级命令的区别在于版本由谁来挑：
 
-# 更新模块依赖（同 depbump，显式指定）
-cd project-path && depbump module
+- **bump** 自己挑：查出每个候选版本要求的 Go 版本，选锁定范围内最新的那个，所以很少撞上锁
+- **update** 和 **module** 交给 go 命令挑：go 命令总是选最新的，一旦超出锁定版本就报错，这个依赖不升
 
-# 在工作区所有模块中更新模块依赖（同 depbump -R）
-cd project-path && depbump module -R
+## 命令说明
 
-# 更新直接依赖（默认，-D 可选）
-cd project-path && depbump update
-cd project-path && depbump update -D
+### bump
 
-# 更新每个依赖（直接 + 间接）
-cd project-path && depbump update -E
+逐个依赖查出可用版本，从新到旧检查每个版本要求的 Go 版本，选锁定范围内最新的那个，再执行 `go get <依赖>@<版本>`，最后执行 `go mod tidy -e`。只升不降：没有合适的新版本时保持原样。
 
-# 更新到最新版本（包含预发布版本）
-cd project-path && depbump update -L
+| 参数 | 作用                                               |
+| ---- | -------------------------------------------------- |
+| `-D` | 只处理直接依赖（默认）                             |
+| `-E` | 处理直接依赖和间接依赖，不能与 `-D`、`-L` 同时使用 |
+| `-L` | 候选版本包含预发布版本（默认只选正式版本）         |
+| `-R` | 处理目录下的所有模块                               |
 
-# 在工作区所有模块中更新
-cd project-path && depbump update -R
+### update
 
-# 组合标志
-cd project-path && depbump update -D -R    # 直接依赖 + 递归
-cd project-path && depbump update -DR      # 同上
-cd project-path && depbump update -E -R    # 每个依赖 + 递归
-cd project-path && depbump update -ER      # 同上
-```
+逐个依赖执行 `go get -u <依赖>`，再执行 `go mod tidy -e`。某个依赖失败时继续处理后面的依赖，最后汇总报错。
 
-### 高级用法
+| 参数                              | 作用                                                                              |
+| --------------------------------- | --------------------------------------------------------------------------------- |
+| `-D`                              | 只处理直接依赖（默认）                                                            |
+| `-E`                              | 处理直接依赖和间接依赖，不能与 `-D` 同时使用                                      |
+| `-L`                              | 改为执行 `go get <依赖>@latest`：这个依赖升到最新，它下面的依赖只升到它要求的版本 |
+| `-R`                              | 处理目录下的所有模块                                                              |
+| `--github-only` / `--skip-github` | 只处理 / 跳过 `github.com/` 开头的依赖                                            |
+| `--gitlab-only` / `--skip-gitlab` | 只处理 / 跳过 `gitlab.` 开头的依赖                                                |
 
-```bash
-# 仅更新 GitHub 依赖
-depbump update --github-only
+### module
 
-# 跳过 GitLab 依赖
-depbump update --skip-gitlab
+执行 `go get -u ./...` 一次升级模块用到的全部依赖，再执行 `go mod tidy -e`。不带子命令的 `depbump` 就是它。
 
-# 仅更新 GitLab 依赖
-depbump update --gitlab-only
+| 参数 | 作用                 |
+| ---- | -------------------- |
+| `-R` | 处理目录下的所有模块 |
 
-# 跳过 GitHub 依赖
-depbump update --skip-github
+### sync
 
-# 与其他标志组合
-depbump update -E --github-only
+用于多个本地模块互相引用的场景：先扫描目录下的所有模块，读出每个模块所在 Git 仓库离当前提交最近的标签，再把各模块对这些模块的直接依赖改成对应的标签版本。只读本地标签，不拉取远程。
 
-# 同步依赖到 Git 标签版本
-depbump sync tags
+| 子命令 | 作用                                        |
+| ------ | ------------------------------------------- |
+| `tags` | 同步到标签版本，仓库没有标签的跳过          |
+| `subs` | 同步到标签版本，仓库没有标签的改用 `latest` |
 
-# 同步依赖，缺失标签时使用最新版本
-depbump sync subs
-```
+## 工作区扫描
 
-### 智能依赖管理
-
-```bash
-# 智能 Go 版本兼容性检查和升级（默认：直接依赖）
-# 防止升级依赖时的 Go 工具链传染
-depbump bump
-
-# 升级每个包（直接 + 间接），带 Go 版本兼容性检查
-depbump bump -E
-
-# 升级到最新版本（包含预发布版本）
-depbump bump -L
-
-# 在工作区所有模块中升级
-depbump bump -R
-
-# 组合标志
-depbump bump -D -R          # 直接依赖 + 递归
-depbump bump -DR            # 同上
-depbump bump -E -R          # 每个依赖 + 递归
-depbump bump -ER            # 同上
-
-# 注意：-D 和 -E 互斥，-E 和 -L 互斥
-```
-
-**`bump` 命令特性：**
-
-- 🧠 **Go 版本兼容性**: 分析每个依赖的 Go 版本要求
-- 🚫 **工具链传染防护**: 避免强制工具链变更的升级
-- ⬆️ **仅升级方式**: 永不降级现有依赖
-- 📊 **智能分析**: 显示版本转换和 Go 版本要求
-- 🔄 **工作区集成**: 高效处理多个 Go 模块
-
-### 命令结构
-
-- **depbump**: 默认模块更新（同 `depbump module`）
-  - `-R`: 在工作区所有模块中更新
-- **module**: 使用 `go get -u ./...` 更新模块依赖
-  - `-R`: 在工作区所有模块中更新
-- **update**: 带过滤选项的依赖更新
-  - `-D`: 更新直接依赖（默认）
-  - `-E`: 更新每个依赖（直接 + 间接）
-  - `-L`: 使用最新版本（包含预发布版本）
-  - `-R`: 在工作区所有模块中更新
-  - `--github-only` / `--skip-github`: GitHub 过滤
-  - `--gitlab-only` / `--skip-gitlab`: GitLab 过滤
-  - 注意：`-D` 和 `-E` 互斥
-- **bump**: 智能 Go 版本兼容性升级
-  - `-D`: 升级直接依赖（默认）
-  - `-E`: 升级每个依赖（直接 + 间接）
-  - `-L`: 使用最新版本（包含预发布版本）
-  - `-R`: 在工作区所有模块中升级
-  - 注意：`-D` 和 `-E` 互斥，`-E` 和 `-L` 互斥
-- **sync**: Git 标签同步
-  - **tags**: 同步到 Git 标签版本
-  - **subs**: 同步，缺失标签时使用最新版本
-
-## 功能说明
-
-### 智能依赖管理
-
-depbump 提供了智能的依赖管理功能，能够：
-
-- 自动解析 `go.mod` 文件中的依赖信息
-- 检测可用的升级版本
-- 处理版本兼容性问题
-- 支持 Go toolchain 版本管理
-
-### 工作区集成
-
-支持 Go 1.18+ 的工作区功能：
-
-- 自动发现工作区中的所有模块
-- 批量处理多个模块的依赖更新
-- 保持工作区依赖的一致性
-- 自动执行 `go work sync`
-
-### Git 标签同步
-
-提供与 Git 标签的集成功能：
-
-- 同步依赖版本到对应的 Git 标签
-- 支持标签版本验证
-- 处理缺失标签的情况
-
-## 命令参考
-
-### 更新命令
-
-```bash
-# 更新模块依赖（默认操作）
-depbump
-
-# 在工作区所有模块中更新模块依赖
-depbump -R
-
-# 更新模块依赖（显式指定）
-depbump module
-
-# 在工作区所有模块中更新模块依赖（同 depbump -R）
-depbump module -R
-
-# 更新直接依赖（默认）
-depbump update
-
-# 更新每个依赖（直接 + 间接）
-depbump update -E
-
-# 更新到最新版本
-depbump update -L
-
-# 在工作区所有模块中更新
-depbump update -R
-
-# 组合标志
-depbump update -DR
-depbump update -ER
-```
-
-### Bump 命令
-
-```bash
-# 智能升级，带 Go 版本兼容性检查
-depbump bump
-
-# 升级每个依赖
-depbump bump -E
-
-# 在工作区所有模块中升级
-depbump bump -R
-
-# 组合标志
-depbump bump -DR
-depbump bump -ER
-```
-
-### 同步命令
-
-```bash
-# 同步依赖到其 Git 标签版本
-depbump sync tags
-
-# 同步依赖，带最新版本回退
-depbump sync subs
-```
-
-### 过滤示例
-
-```bash
-# GitHub/GitLab 特定更新
-depbump update --github-only        # 仅更新 GitHub 依赖
-depbump update --skip-github        # 跳过 GitHub 依赖
-depbump update --gitlab-only        # 仅更新 GitLab 依赖
-depbump update --skip-gitlab        # 跳过 GitLab 依赖
-
-# 组合标志
-depbump update -E --github-only
-depbump update -L --skip-gitlab
-```
+`-R` 和 `sync` 从运行命令的模块开始扫描，包含这个模块和它下面含有 Go 源文件的嵌套模块，跳过隐藏目录，不要求 `go.work`。每个模块各自按自己的 go.mod 锁定版本，一个模块失败不影响其他模块，最后汇总报错。
 
 ## 故障排除
 
-### 常见问题
-
-1. **工具链版本不匹配**
-   - depbump 自动管理 Go 工具链版本
-   - 使用项目 go.mod 中的 Go 版本确保兼容性
-   - 如需要可设置 GOTOOLCHAIN 环境变量
-
-2. **依赖冲突**
-   - 更新后运行 `go mod tidy -e` 进行清理
-   - 使用 `depbump update -D` 而非 `depbump update -E` 以获得更安全的更新
-   - 检查 go.mod 中的不兼容版本约束
-
-3. **工作区问题**
-   - 确保 go.work 文件存在以使用工作区命令
-   - 运行 `depbump sync` 同步工作区依赖
-   - 检查所有模块是否正确列在 go.work 中
-
-## 技巧和最佳实践
-
-- **从直接依赖开始**: 使用 `depbump update`（默认）进行更安全的更新
-- **更新后测试**: 依赖更新后务必运行测试
-- **使用版本控制**: 大型更新前提交 go.mod/go.sum
-- **渐进式更新**: 逐步更新依赖，不要一次全部更新
-- **监控破坏性变更**: 先使用 `depbump update` 再使用 `depbump update -L`
-- **使用 bump 命令**: 使用 `depbump bump` 防止 Go 工具链传染
+- **报错 `requires go >= ...`**：这个包需要比锁定版本更高的 Go。日常升级改用 `depbump bump`，它会选一个不超出锁定版本的版本；确实要用这个新版本，先用 `go mod edit -go=<新版本>` 升 Go 版本
+- **外面设置的 `GOTOOLCHAIN` 不起作用**：depbump 在执行时自己设置 `GOTOOLCHAIN`，外面设置的同名环境变量不起作用
+- **某些包加载失败**：`go mod tidy -e` 会跳过加载失败的包继续清理，失败的升级会在最后汇总报出
+- **核对升级改动**：先提交 go.mod 和 go.sum，升级完成后用 `git diff` 查看改动，再跑测试
 
 ---
 
@@ -344,10 +180,4 @@ MIT 许可证 - 详见 [LICENSE](LICENSE)。
 
 **祝你用这个包编程愉快！** 🎉🎉🎉
 
-<!-- TEMPLATE (ZH) END: STANDARD PROJECT FOOTER -->
-
----
-
-## GitHub 标星点赞
-
-[![Stargazers](https://starchart.cc/yylego/depbump.svg?variant=adaptive)](https://starchart.cc/yylego/depbump)
+<!-- TEMPLATE (ZH) CLOSE: STANDARD PROJECT FOOTER -->

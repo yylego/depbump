@@ -8,15 +8,13 @@
 package depbumpmodcmd
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/spf13/cobra"
 	"github.com/yylego/depbump"
 	"github.com/yylego/depbump/internal/utils"
-	"github.com/yylego/erero"
-	"github.com/yylego/must"
-	"github.com/yylego/neatjson/neatjsons"
 	"github.com/yylego/osexec"
-	"github.com/yylego/osexistpath/osmustexist"
-	"github.com/yylego/rese"
 	"github.com/yylego/tint"
 	"github.com/yylego/zaplog"
 )
@@ -26,94 +24,50 @@ import (
 //
 // NewModuleCmd 创建更新 Go 模块的命令
 // 使用 -R 标志启用递归模式
-func NewModuleCmd(execConfig *osexec.ExecConfig) *cobra.Command {
-	var recurseXqt bool
+func NewModuleCmd(execConfig *osexec.CommandConfig) *cobra.Command {
+	var recursive bool
 
 	cmd := &cobra.Command{
 		Use:   "module",
 		Short: "Update module dependencies",
 		Long:  "Update module dependencies using go get -u ./...",
 		Args:  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			if recurseXqt {
-				UpdateModulesRecursive(execConfig)
-			} else {
-				UpdateModules(execConfig)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if recursive {
+				return UpdateModulesRecursive(execConfig)
 			}
+			return UpdateModules(execConfig)
 		},
 	}
-
-	// Add flags to module command
-	// 给 module 命令添加标志
-	cmd.Flags().BoolVarP(&recurseXqt, "R", "R", false, "Process modules across workspace")
-
+	cmd.Flags().BoolVarP(&recursive, "R", "R", false, "Process modules across workspace")
 	return cmd
 }
 
-// UpdateModules performs comprehensive module updates
+// UpdateModules runs go get -u ./... with the module's own toolchain, then go mod tidy -e
+// The cleanup runs regardless of update errors, and both errors are returned
 //
-// UpdateModules 执行全面的模块更新
-func UpdateModules(execConfig *osexec.ExecConfig) {
-	projectDIR := osmustexist.ROOT(execConfig.Path)
-	zaplog.SUG.Infoln("Starting module update:", tint.CYAN.Sprint(projectDIR))
-	moduleInfo := rese.P1(depbump.GetModuleInfo(projectDIR))
-	updateModule(execConfig, moduleInfo.GetToolchainVersion())
-	must.Done(GoModTidy(execConfig))
-}
-
-// updateModule executes go get -u on a single module with toolchain management
-//
-// updateModule 在单个模块上执行 go get -u，带工具链管理
-func updateModule(execConfig *osexec.ExecConfig, toolchain string) {
-	var success = true
-	output := rese.V1(execConfig.NewConfig().
-		WithEnvs([]string{"GOTOOLCHAIN=" + toolchain}).
-		WithMatchMore(true).
-		WithMatchPipe(func(line string) bool {
-			if upgradeInfo, matched := depbump.MatchUpgrade(line); matched {
-				zaplog.SUG.Debugln("Upgrade detected:", tint.GREEN.Sprint(neatjsons.S(upgradeInfo)))
-				return true
-			}
-			if warnMessage, matched := depbump.MatchToolchainVersionMismatch(line); matched {
-				zaplog.SUG.Debugln("Toolchain mismatch:", tint.RED.Sprint(neatjsons.S(warnMessage)))
-				success = false
-				return true
-			}
-			if sdkInfo, matched := depbump.MatchGoDownloadingSdkInfo(line); matched {
-				zaplog.SUG.Debugln("Downloading SDK:", tint.CYAN.Sprint(neatjsons.S(sdkInfo)))
-				return true
-			}
-			return false
-		}).ExecInPipe("go", "get", "-u", "./..."))
-	if success {
-		zaplog.SUG.Debugln(string(output))
-		zaplog.SUG.Infoln("Module update", tint.GREEN.Sprint("success"))
-	} else {
-		zaplog.SUG.Warnln(string(output))
-		zaplog.SUG.Warnln("Module update", tint.RED.Sprint("has warnings"))
+// UpdateModules 用模块自己的工具链执行 go get -u ./...，再执行 go mod tidy -e
+// 更新失败时照样执行 tidy，两个错误一并返回
+func UpdateModules(execConfig *osexec.CommandConfig) error {
+	zaplog.SUG.Infoln("Starting module update:", tint.CYAN.Sprint(execConfig.Path))
+	moduleInfo, err := depbump.GetModuleInfo(execConfig.Path)
+	if err != nil {
+		return err
 	}
+	lockedConfig := depbump.LockToolchain(execConfig, moduleInfo)
+	updateCause := depbump.UpdateModule(lockedConfig, "./...", depbump.GetModeUpdate)
+	return errors.Join(updateCause, depbump.TidyModule(lockedConfig))
 }
 
 // UpdateModulesRecursive executes module updates across workspace modules
 //
 // UpdateModulesRecursive 在工作区模块中执行模块更新
-func UpdateModulesRecursive(execConfig *osexec.ExecConfig) {
-	utils.ForeachModule(execConfig, func(moduleExecConfig *osexec.ExecConfig) {
-		UpdateModules(moduleExecConfig)
-	})
-}
-
-// GoModTidy executes go mod tidy
-//
-// GoModTidy 执行 go mod tidy
-func GoModTidy(execConfig *osexec.ExecConfig) error {
-	output, err := execConfig.Exec("go", "mod", "tidy", "-e")
-	if err != nil {
-		if len(output) > 0 {
-			zaplog.SUG.Warnln(string(output))
+func UpdateModulesRecursive(execConfig *osexec.CommandConfig) error {
+	var faults []error
+	utils.ForeachModule(execConfig, func(moduleExecConfig *osexec.CommandConfig) {
+		if err := UpdateModules(moduleExecConfig); err != nil {
+			faults = append(faults, fmt.Errorf("update %s: %w", moduleExecConfig.Path, err))
 		}
-		return erero.Wro(err)
-	}
-	zaplog.SUG.Debugln(string(output))
-	return nil
+	})
+	return errors.Join(faults...)
 }
